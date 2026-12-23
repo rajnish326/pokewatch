@@ -42,11 +42,22 @@ async function init() {
 
     if (authToken) {
         await fetchUser();
-        await fetchProgress();
-        await fetchLinks();
+        if (currentUser) {
+            await Promise.all([fetchProgress(), fetchLinks()]);
+        }
     }
 
+    renderSidebar();
+    rerenderCurrentView();
     updateProgressUI();
+}
+
+function rerenderCurrentView() {
+    if (searchInput.value.trim()) {
+        handleSearch();
+    } else if (currentSeries && groupedData[currentCategory][currentSeries]) {
+        renderEpisodes(groupedData[currentCategory][currentSeries]);
+    }
 }
 
 function bindEvents() {
@@ -127,56 +138,72 @@ async function loadEpisodes() {
 
 function parseCSV(csvText) {
 
-    const lines = csvText.trim().split('\n');
+    const text = csvText.replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [];
+    let field = '';
+    let insideQuotes = false;
 
-    const headers = lines[0]
-        .split(',')
-        .map(h => h.trim());
+    for (let i = 0; i < text.length; i++) {
 
-    const episodes = [];
+        const char = text[i];
 
-    for (let i = 1; i < lines.length; i++) {
-
-        if (!lines[i].trim()) continue;
-
-        const values = [];
-        let current = '';
-        let insideQuotes = false;
-
-        for (let char of lines[i]) {
+        if (insideQuotes) {
 
             if (char === '"') {
-                insideQuotes = !insideQuotes;
-                continue;
-            }
-
-            if (char === ',' && !insideQuotes) {
-                values.push(current.trim());
-                current = '';
+                if (text[i + 1] === '"') {
+                    field += '"';
+                    i++;
+                } else {
+                    insideQuotes = false;
+                }
             } else {
-                current += char;
+                field += char;
             }
+
+        } else if (char === '"') {
+            insideQuotes = true;
+        } else if (char === ',') {
+            row.push(field.trim());
+            field = '';
+        } else if (char === '\r' || char === '\n') {
+            if (char === '\r' && text[i + 1] === '\n') {
+                i++;
+            }
+            row.push(field.trim());
+            if (row.some(cell => cell !== '')) {
+                rows.push(row);
+            }
+            row = [];
+            field = '';
+        } else {
+            field += char;
         }
-
-        values.push(current.trim());
-
-        if (!values) continue;
-
-        const obj = {};
-
-        headers.forEach((header, index) => {
-
-            let value = values[index] || '';
-
-            value = value.replace(/^"|"$/g, '');
-
-            obj[header] = value.trim();
-        });
-
-        episodes.push(obj);
     }
 
-    return episodes;
+    row.push(field.trim());
+    if (row.some(cell => cell !== '')) {
+        rows.push(row);
+    }
+
+    if (!rows.length) return [];
+
+    const headers = rows[0].map(h => h.trim());
+
+    return rows.slice(1).map(values => {
+        const obj = {};
+        headers.forEach((header, index) => {
+            obj[header] = (values[index] || '').trim();
+        });
+        return obj;
+    });
+}
+
+function addToGroup(bucket, key, ep) {
+    if (!bucket[key]) {
+        bucket[key] = [];
+    }
+    bucket[key].push(ep);
 }
 
 function categorizeEpisodes() {
@@ -188,9 +215,6 @@ function categorizeEpisodes() {
     };
 
     const seasonMap = {
-
-        // SEASONS
-
         "Season 1": "Season 1 : Indigo League",
         "Season 2": "Season 2 : Adventures on the Orange Islands",
         "Season 3": "Season 3 : The Johto Journeys",
@@ -224,108 +248,40 @@ function categorizeEpisodes() {
 
         "Season 26": "Season 26 : Pokémon Horizons",
         "Season 27": "Season 27 : The Search for Laqua",
-        "Season 28": "Season 28 : Rising Hope"
+        "Season 28": "Season 28 : Rising Hope",
+        "Season 29": "Season 29 : Wonder Voyage"
     };
 
     allEpisodes.forEach(ep => {
 
         const rawSeries = (ep.Series || '').trim();
-
         const lower = rawSeries.toLowerCase();
-
         const code = ep.Code || '';
-
         const name = ep.Name || '';
 
-
-
-        // =========================
         // MOVIES TAB
-        // =========================
-
-        if (
-            lower.includes('movie') ||
-            lower.includes('film')
-        ) {
-
-            // M22 ONLY -> 3D MOVIE
-
-            if (
-                code === 'M22' ||
-                name.includes('Mewtwo Strikes Back - Evolution')
-            ) {
-
-                if (!groupedData.movies["3D Animated Movie"]) {
-                    groupedData.movies["3D Animated Movie"] = [];
-                }
-
-                groupedData.movies["3D Animated Movie"].push(ep);
+        if (lower.includes('movie') || lower.includes('film')) {
+            if (code === 'M22' || name.includes('Mewtwo Strikes Back - Evolution')) {
+                addToGroup(groupedData.movies, "3D Animated Movie", ep);
+            } else if (lower.includes('detective pikachu') || name.toLowerCase().includes('detective pikachu')) {
+                addToGroup(groupedData.movies, "Live Action Movie", ep);
+            } else {
+                addToGroup(groupedData.movies, "Classic Anime Movies", ep);
             }
-
-            // DETECTIVE PIKACHU
-
-            else if (
-                lower.includes('detective pikachu') ||
-                name.toLowerCase().includes('detective pikachu')
-            ) {
-
-                if (!groupedData.movies["Live Action Movie"]) {
-                    groupedData.movies["Live Action Movie"] = [];
-                }
-
-                groupedData.movies["Live Action Movie"].push(ep);
-            }
-
-            // ALL OTHER MOVIES
-
-            else {
-
-                if (!groupedData.movies["Classic Anime Movies"]) {
-                    groupedData.movies["Classic Anime Movies"] = [];
-                }
-
-                groupedData.movies["Classic Anime Movies"].push(ep);
-            }
-
             return;
         }
 
-
-
-        // =========================
         // SEASONS TAB
-        // =========================
-
-        let matchedSeason = false;
-
-        Object.keys(seasonMap).forEach(seasonKey => {
-
-            const regex = new RegExp(`^${seasonKey}(\\D|$)`);
-
-            if (regex.test(rawSeries)) {
-
-                const properName = seasonMap[seasonKey];
-
-                if (!groupedData.seasons[properName]) {
-                    groupedData.seasons[properName] = [];
-                }
-
-                groupedData.seasons[properName].push(ep);
-
-                matchedSeason = true;
-            }
-        });
-
-        if (matchedSeason) return;
-
-
-
-        if (!groupedData.others[rawSeries]) {
-            groupedData.others[rawSeries] = [];
+        const seasonMatch = rawSeries.match(/^Season\s+(\d+)\b/i);
+        if (seasonMatch) {
+            const seasonKey = `Season ${seasonMatch[1]}`;
+            const properName = seasonMap[seasonKey] || rawSeries;
+            addToGroup(groupedData.seasons, properName, ep);
+            return;
         }
 
-        groupedData.others[rawSeries].push(ep);
-
+        // OTHERS TAB
+        addToGroup(groupedData.others, rawSeries || 'Uncategorized', ep);
     });
 }
 
@@ -529,19 +485,21 @@ function renderEpisodes(episodes) {
             </div>
 
             ${currentUser ? `
-                <button class="watch-btn ${watched ? 'active' : ''}">
-                    <svg 
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="3"
-                    >
-                        <path d="M20 6 9 17l-5-5"/>
-                    </svg>
-                </button>
-                <button class="save-link-btn">
-                    🔗
-                </button>
+                <div class="episode-actions">
+                    <button class="watch-btn ${watched ? 'active' : ''}" title="${watched ? 'Mark unwatched' : 'Mark watched'}" aria-label="${watched ? 'Mark unwatched' : 'Mark watched'}">
+                        <svg 
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="3"
+                        >
+                            <path d="M20 6 9 17l-5-5"/>
+                        </svg>
+                    </button>
+                    <button class="save-link-btn" title="${savedLinks[code] ? 'Edit saved link' : 'Save watch link'}" aria-label="${savedLinks[code] ? 'Edit saved link' : 'Save watch link'}">
+                        🔗
+                    </button>
+                </div>
             ` : `<div class="watch-btn-hidden"></div>`}
         `;
 
@@ -647,9 +605,9 @@ function updateProgressUI() {
         : 0;
 
     progressText.textContent =
-        `${watched} / ${total} Watched(${percent} %)`;
+        `${watched} / ${total} Watched (${percent}%)`;
 
-    progressBarFill.style.width = `${percent} % `;
+    progressBarFill.style.width = `${percent}%`;
 }
 
 function switchAuthTab(tab) {
@@ -732,8 +690,13 @@ async function signup() {
         localStorage.setItem('token', authToken);
 
         currentUser = data;
+        watchedEpisodes = {};
+        savedLinks = {};
 
         updateAuthUI();
+        renderSidebar();
+        rerenderCurrentView();
+        updateProgressUI();
 
         closeModal();
 
@@ -790,18 +753,12 @@ async function login() {
 
         currentUser = data;
 
-        await fetchProgress();
+        await Promise.all([fetchProgress(), fetchLinks()]);
 
         updateAuthUI();
-
         renderSidebar();
-
-        if (currentSeries) {
-
-            renderEpisodes(
-                groupedData[currentCategory][currentSeries]
-            );
-        }
+        rerenderCurrentView();
+        updateProgressUI();
 
         closeModal();
 
@@ -831,6 +788,7 @@ async function logout() {
     currentUser = null;
 
     watchedEpisodes = {};
+    savedLinks = {};
 
     localStorage.removeItem('token');
 
@@ -838,12 +796,7 @@ async function logout() {
 
     renderSidebar();
 
-    if (currentSeries) {
-
-        renderEpisodes(
-            groupedData[currentCategory][currentSeries]
-        );
-    }
+    rerenderCurrentView();
 
     updateProgressUI();
 }
@@ -872,6 +825,10 @@ async function fetchUser() {
         localStorage.removeItem('token');
 
         authToken = null;
+        currentUser = null;
+        watchedEpisodes = {};
+        savedLinks = {};
+        updateAuthUI();
     }
 }
 

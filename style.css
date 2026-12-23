@@ -809,21 +809,26 @@ body {
     }
 }
 
-.save-link-btn {
+.episode-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+}
 
+.save-link-btn {
     background: transparent;
     border: 1.5px solid var(--accent-pokemon);
     color: var(--accent-pokemon);
-
     width: 30px;
     height: 30px;
-
     border-radius: 50%;
-
     cursor: pointer;
-
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
     transition: all 0.2s;
-
     font-size: 13px;
 }
 
